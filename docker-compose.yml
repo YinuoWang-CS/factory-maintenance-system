@@ -1,0 +1,65 @@
+# 一条命令启动整个系统：docker compose up --build
+#   网页 http://localhost:8080      接口文档 http://localhost:8080/api/docs
+#   Grafana http://localhost:3002   Prometheus http://localhost:9091
+name: factory
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment: { POSTGRES_USER: factory, POSTGRES_PASSWORD: factory, POSTGRES_DB: factory }
+    ports: ["5434:5432"]                    # 5432 和 5433 可能被其他项目占用
+    volumes: ["pgdata:/var/lib/postgresql/data"]
+    healthcheck: { test: ["CMD-SHELL", "pg_isready -U factory"], interval: 3s, retries: 20 }
+
+  redis:
+    image: redis:7-alpine
+    ports: ["6380:6379"]
+    healthcheck: { test: ["CMD", "redis-cli", "ping"], interval: 3s, retries: 20 }
+
+  server:
+    build: server
+    environment:
+      DATABASE_URL: postgres://factory:factory@postgres:5432/factory
+      REDIS_URL: redis://redis:6379
+      JWT_SECRET: ${JWT_SECRET:-local-demo-secret}               # 上线时在 .env 里换成自己的
+      INGEST_API_KEY: ${INGEST_API_KEY:-dev-gateway-key}
+      COOKIE_SECURE: "false"                # 本机用 http 打开。上线用 https 时，删掉这一行
+      TRUST_PROXY: "true"
+    depends_on:                             # 等数据库真的能用了再启动，不是只等容器启动
+      postgres: { condition: service_healthy }
+      redis: { condition: service_healthy }
+
+  web:
+    build: web
+    ports: ["8080:80"]
+    depends_on: { server: { condition: service_healthy } }
+
+  gateway:
+    build: gateway
+    environment:
+      Gateway__ServerUrl: http://server:3001
+      Gateway__ApiKey: ${INGEST_API_KEY:-dev-gateway-key}
+    volumes: ["spool:/spool"]
+    ports: ["9000:9000"]
+
+  edge:
+    build: edge
+    # 启动 20 秒后，冲压机会开始振动异常，可以看到自动开单
+    command: ["--host", "gateway", "--port", "9000", "--fault", "PRS-01:vibration", "--random-fault", "0.0005"]
+    depends_on: [gateway]
+
+  prometheus:
+    image: prom/prometheus:v3.7.0
+    volumes: ["./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro", "./monitoring/alerts.yml:/etc/prometheus/alerts.yml:ro"]
+    ports: ["9091:9090"]
+
+  grafana:
+    image: grafana/grafana:12.3.0
+    environment: { GF_AUTH_ANONYMOUS_ENABLED: "true", GF_AUTH_ANONYMOUS_ORG_ROLE: Admin, GF_AUTH_DISABLE_LOGIN_FORM: "true" }
+    volumes:
+      - ./monitoring/grafana/datasources:/etc/grafana/provisioning/datasources:ro
+      - ./monitoring/grafana/dashboards:/etc/grafana/provisioning/dashboards:ro
+    ports: ["3002:3000"]
+    depends_on: [prometheus]
+
+volumes: { pgdata: {}, spool: {} }

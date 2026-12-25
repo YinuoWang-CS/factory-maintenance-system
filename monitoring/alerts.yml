@@ -1,0 +1,24 @@
+# 报警规则。只报需要人处理的事，太多报警等于没有报警
+groups:
+  - name: factory
+    rules:
+      - alert: 服务没有响应
+        expr: up == 0
+        for: 1m
+        labels: { severity: critical }
+        annotations: { summary: "{{ $labels.job }} 已经 1 分钟没有响应" }
+      - alert: 出错太多
+        expr: sum(rate(http_request_duration_seconds_count{status=~"5.."}[5m])) / sum(rate(http_request_duration_seconds_count[5m])) > 0.02
+        for: 5m
+        labels: { severity: critical }
+        annotations: { summary: "最近 5 分钟，超过 2% 的请求失败" }
+      - alert: 接口变慢
+        expr: histogram_quantile(0.95, sum by (le) (rate(http_request_duration_seconds_bucket[5m]))) > 1
+        for: 10m
+        labels: { severity: warning }
+        annotations: { summary: "95% 的请求要超过 1 秒" }
+      - alert: 网关数据积压
+        expr: gateway_spool_files > 300
+        for: 5m
+        labels: { severity: warning }
+        annotations: { summary: "网关有 {{ $value }} 批数据发不出去，请检查网络或服务器" }
